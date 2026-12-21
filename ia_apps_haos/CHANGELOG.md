@@ -1,0 +1,23 @@
+# Changelog
+
+## 0.1.1 - 2026-12-21
+
+### Añadido
+- Opción **`system_prompt_extra`**: texto que se añade al prompt (sin publicarlo), para tus
+  instrucciones privadas.
+
+### Cambiado
+- El system prompt del repo público contiene **solo la persona** (arquitecto HAOS/HACS). Las
+  pautas privadas de generación de repos se añaden con `system_prompt_extra`.
+- El despliegue en VM (Docker, script de Proxmox y manual PDF) se traslada a un repositorio
+  aparte.
+
+## 0.1.0 - 2026-12-21
+
+### Añadido
+- Primera versión de **IA Apps HAOS/HACS**.
+- Chat web (panel **ingress**) conectado a un servidor **Ollama local** (`/api/chat`).
+- System prompt integrado: arquitecto de **Apps de HAOS** y **repositorios HACS**, con las
+  pautas de generación de repos (iconos, README/DOCS multilenguaje y botones de instalación).
+- Opciones: `ollama_url`, `model`, `temperature`, `num_ctx` y `system_prompt` (override).
+- Mismo backend desplegable como **servidor en una VM** (carpeta `server/`, Docker/standalone).

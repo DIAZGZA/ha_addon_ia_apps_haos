@@ -1,0 +1,10 @@
+---
+build_from:
+  aarch64: ghcr.io/hassio-addons/base:stable
+  amd64: ghcr.io/hassio-addons/base:stable
+  armhf: ghcr.io/hassio-addons/base:stable
+  armv7: ghcr.io/hassio-addons/base:stable
+  i386: ghcr.io/hassio-addons/base:stable
+labels:
+  org.opencontainers.image.source: "https://github.com/DIAZGZA/ha_addon_ia_apps_haos"
+  org.opencontainers.image.licenses: "MIT"

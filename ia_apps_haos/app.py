@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""IA Apps HAOS/HACS — chat web (ingress o standalone) sobre Ollama local.
+
+Sirve una interfaz de chat y reenvía la conversación a un servidor Ollama
+(`/api/chat`) anteponiendo el system prompt (arquitecto HAOS/HACS + pautas de
+generación de repos). Funciona igual como App de Home Assistant (ingress) o como
+servidor en una VM (Docker/standalone). Configuración por variables de entorno.
+
+Solo librería estándar.
+"""
+import json
+import logging
+import os
+import sys
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+LOG = logging.getLogger("ia_apps")
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+WEB_PORT = int(os.environ.get("WEB_PORT", "8099"))
+# Si SERVER_URL está definido, esta instancia delega el trabajo (prompt + Ollama) en
+# otro servidor IA Apps (p. ej. una VM de Proxmox) para no saturar Home Assistant.
+SERVER_URL = (os.environ.get("SERVER_URL") or "").strip().rstrip("/")
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://homeassistant.local:11434").rstrip("/")
+MODEL = os.environ.get("MODEL", "qwen2.5-coder:7b")
+try:
+    TEMPERATURE = float(os.environ.get("TEMPERATURE", "0.3") or 0.3)
+except ValueError:
+    TEMPERATURE = 0.3
+try:
+    NUM_CTX = int(os.environ.get("NUM_CTX", "8192") or 8192)
+except ValueError:
+    NUM_CTX = 8192
+
+
+def system_prompt() -> str:
+    override = (os.environ.get("SYSTEM_PROMPT") or "").strip()
+    if override:
+        base = override
+    else:
+        try:
+            with open(os.path.join(APP_DIR, "system_prompt.md"), "r", encoding="utf-8") as fh:
+                base = fh.read().strip()
+        except Exception:  # noqa: BLE001
+            base = "Eres un asistente experto en Home Assistant OS (Apps) y HACS. Responde en español."
+    # Instrucciones privadas añadidas por el usuario en SU instancia (no van en el repo).
+    extra = (os.environ.get("SYSTEM_PROMPT_EXTRA") or "").strip()
+    if extra:
+        base = base + "\n\n" + extra
+    return base
+
+
+def ollama_chat(messages: list) -> dict:
+    """Llama a Ollama /api/chat (stream=false). Devuelve {'reply':...} o {'error':...}."""
+    payload = {
+        "model": MODEL,
+        "messages": [{"role": "system", "content": system_prompt()}] + messages,
+        "stream": False,
+        "options": {"temperature": TEMPERATURE, "num_ctx": NUM_CTX},
+    }
+    req = urllib.request.Request(
+        OLLAMA_URL + "/api/chat",
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            data = json.loads(r.read() or b"{}")
+        return {"reply": (data.get("message") or {}).get("content", "")}
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace")
+        msg = body
+        try:
+            msg = json.loads(body).get("error", body)
+        except Exception:  # noqa: BLE001
+            pass
+        return {"error": f"Ollama HTTP {e.code}: {msg}"}
+    except urllib.error.URLError as e:
+        return {"error": f"No se puede contactar con Ollama en {OLLAMA_URL}: {e.reason}"}
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"Error inesperado: {e}"}
+
+
+def remote_chat(messages: list) -> dict:
+    """Delega el chat en otro servidor IA Apps (SERVER_URL). No añade system prompt:
+    lo hace el servidor remoto (es el mismo backend)."""
+    req = urllib.request.Request(
+        SERVER_URL + "/api/chat",
+        data=json.dumps({"messages": messages}).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            return json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        return {"error": f"Servidor VM HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:300]}"}
+    except urllib.error.URLError as e:
+        return {"error": f"No se puede contactar con el servidor VM en {SERVER_URL}: {e.reason}"}
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"Error inesperado: {e}"}
+
+
+def ollama_models() -> dict:
+    if SERVER_URL:
+        req = urllib.request.Request(SERVER_URL + "/health", method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return json.loads(r.read() or b"{}")
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": f"servidor VM: {e}"}
+    req = urllib.request.Request(OLLAMA_URL + "/api/tags", method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.loads(r.read() or b"{}")
+        return {"ok": True, "models": [m.get("name") for m in data.get("models", [])]}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)}
+
+
+def _index_html() -> str:
+    return INDEX_HTML.replace("__MODEL__", MODEL).replace("__OLLAMA__", OLLAMA_URL)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "IAApps/0.1"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        if LOG.isEnabledFor(logging.DEBUG):
+            LOG.debug("web: " + fmt, *args)
+
+    def _send(self, body, status=200, ctype="text/html; charset=utf-8"):
+        data = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _path(self):
+        return self.path.split("?", 1)[0].rstrip("/") or "/"
+
+    def do_GET(self):
+        p = self._path()
+        if p == "/" or p.endswith("/index.html"):
+            self._send(_index_html())
+        elif p.endswith("/health"):
+            self._send(json.dumps(ollama_models()), ctype="application/json")
+        else:
+            self._send(json.dumps({"error": "not found"}), status=404, ctype="application/json")
+
+    def do_POST(self):
+        p = self._path()
+        if not p.endswith("/api/chat"):
+            self._send(json.dumps({"error": "not found"}), status=404, ctype="application/json")
+            return
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except Exception:  # noqa: BLE001
+            self._send(json.dumps({"error": "JSON inválido"}), status=400, ctype="application/json")
+            return
+        messages = body.get("messages") or []
+        if not isinstance(messages, list):
+            messages = []
+        result = remote_chat(messages) if SERVER_URL else ollama_chat(messages)
+        status = 200 if "reply" in result else 502
+        self._send(json.dumps(result, ensure_ascii=False), status=status, ctype="application/json")
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
+                        datefmt="%H:%M:%S", stream=sys.stdout)
+    if SERVER_URL:
+        LOG.info("IA Apps HAOS/HACS — delegando en servidor VM %s (HAOS solo hace de interfaz)", SERVER_URL)
+    else:
+        LOG.info("IA Apps HAOS/HACS — modelo '%s' vía Ollama %s", MODEL, OLLAMA_URL)
+    chk = ollama_models()
+    if chk.get("ok"):
+        if not SERVER_URL:
+            LOG.info("Ollama OK. Modelos: %s", ", ".join(chk.get("models") or []) or "(ninguno)")
+        else:
+            LOG.info("Servidor VM accesible.")
+    else:
+        LOG.warning("Backend no accesible todavía (%s). Revisa 'server_url'/'ollama_url'.", chk.get("error"))
+    try:
+        httpd = ThreadingHTTPServer(("0.0.0.0", WEB_PORT), Handler)
+    except OSError as exc:
+        LOG.error("No se pudo abrir el puerto %d: %s", WEB_PORT, exc)
+        return 1
+    LOG.info("IA Apps escuchando en el puerto %d.", WEB_PORT)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+INDEX_HTML = r"""<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IA Apps HAOS/HACS</title>
+<style>
+:root{--bg:#0d1117;--bg2:#161b22;--line:#273040;--txt:#e6edf3;--mut:#8b98a9;--acc:#58b4dc;--user:#1f6feb;}
+*{box-sizing:border-box;} html,body{height:100%;}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;display:flex;flex-direction:column;}
+header{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;}
+header b{font-size:15px;} header small{color:var(--mut);}
+#chat{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px;max-width:900px;width:100%;margin:0 auto;}
+.msg{padding:10px 14px;border-radius:12px;white-space:pre-wrap;line-height:1.45;max-width:92%;}
+.user{align-self:flex-end;background:var(--user);color:#fff;border-bottom-right-radius:3px;}
+.bot{align-self:flex-start;background:var(--bg2);border:1px solid var(--line);border-bottom-left-radius:3px;}
+.bot pre{background:#0b0f14;border:1px solid var(--line);border-radius:8px;padding:10px;overflow-x:auto;}
+.role{font-size:11px;color:var(--mut);margin:0 0 4px;}
+footer{border-top:1px solid var(--line);padding:10px;max-width:900px;width:100%;margin:0 auto;display:flex;gap:8px;}
+textarea{flex:1;resize:none;height:52px;background:var(--bg2);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:10px;font-family:inherit;font-size:14px;}
+button{background:var(--acc);color:#04121a;border:0;border-radius:10px;padding:0 18px;font-weight:700;cursor:pointer;}
+button:disabled{opacity:.5;cursor:default;}
+.foot{color:var(--mut);font-size:11px;text-align:center;padding:4px;}
+</style></head>
+<body>
+<header><b>🤖 IA Apps HAOS/HACS</b><small>Ollama · __MODEL__</small></header>
+<div id="chat"></div>
+<footer>
+  <textarea id="inp" placeholder="Escribe tu pregunta… (Enter envía, Shift+Enter salto de línea)"></textarea>
+  <button id="send">Enviar</button>
+</footer>
+<div class="foot">DIAZGZA · for Home Assistant</div>
+<script>
+const chat=document.getElementById('chat'), inp=document.getElementById('inp'), send=document.getElementById('send');
+const history=[];
+function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
+function fmt(t){ // ```code``` -> <pre>, resto escapado
+  let out='',i=0,parts=t.split('```');
+  for(let k=0;k<parts.length;k++){ out += (k%2===1) ? '<pre>'+esc(parts[k].replace(/^[a-zA-Z0-9_-]*\n/,''))+'</pre>' : esc(parts[k]); }
+  return out;
+}
+function add(role,text){const d=document.createElement('div');d.className='msg '+(role==='user'?'user':'bot');
+  d.innerHTML='<div class="role">'+(role==='user'?'Tú':'IA')+'</div>'+(role==='user'?esc(text):fmt(text));
+  chat.appendChild(d);chat.scrollTop=chat.scrollHeight;return d;}
+async function ask(){
+  const q=inp.value.trim(); if(!q) return;
+  inp.value=''; add('user',q); history.push({role:'user',content:q});
+  send.disabled=true; const th=add('bot','… pensando');
+  try{
+    const r=await fetch('api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({messages:history})});
+    const j=await r.json();
+    if(j.reply){ th.innerHTML='<div class="role">IA</div>'+fmt(j.reply); history.push({role:'assistant',content:j.reply}); }
+    else { th.innerHTML='<div class="role">IA</div>⚠️ '+esc(j.error||'Error'); }
+  }catch(e){ th.innerHTML='<div class="role">IA</div>⚠️ '+esc(''+e); }
+  chat.scrollTop=chat.scrollHeight; send.disabled=false; inp.focus();
+}
+send.onclick=ask;
+inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();ask();}});
+add('bot','¡Listo! Soy tu arquitecto de Apps de HAOS y repositorios HACS. ¿En qué trabajamos hoy: una **App de HAOS**, un **repositorio HACS** o la **reparación** de uno existente?');
+</script>
+</body></html>"""
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,22 @@
+#!/usr/bin/with-contenv bashio
+# ==============================================================================
+# IA Apps HAOS/HACS — arranque de la App (lee opciones y lanza el servidor)
+# ==============================================================================
+set -e
+
+export SERVER_URL="$(bashio::config 'server_url')"
+export OLLAMA_URL="$(bashio::config 'ollama_url')"
+export MODEL="$(bashio::config 'model')"
+export TEMPERATURE="$(bashio::config 'temperature')"
+export NUM_CTX="$(bashio::config 'num_ctx')"
+export SYSTEM_PROMPT="$(bashio::config 'system_prompt')"
+export SYSTEM_PROMPT_EXTRA="$(bashio::config 'system_prompt_extra')"
+export WEB_PORT=8099
+
+if bashio::var.has_value "${SERVER_URL}"; then
+  bashio::log.info "Iniciando IA Apps HAOS/HACS (delegando en servidor VM: ${SERVER_URL})..."
+else
+  bashio::log.info "Iniciando IA Apps HAOS/HACS (modelo: ${MODEL}, Ollama: ${OLLAMA_URL})..."
+fi
+
+exec python3 /app.py
