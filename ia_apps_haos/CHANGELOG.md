@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 - 2026-12-22
+
+### Añadido
+- **Token de acceso** para exponer el servidor con seguridad:
+  - `auth_token`: la instancia **exige** ese token en `/api/chat` (modo servidor/VM).
+  - `server_token`: la App **envía** ese token al servidor de la VM (modo cliente).
+- La interfaz web pide el token y lo recuerda si el servidor responde 401.
+
 ## 0.2.0 - 2026-12-22
 
 ### Añadido

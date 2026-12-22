@@ -14,6 +14,8 @@ export SYSTEM_PROMPT_EXTRA="$(bashio::config 'system_prompt_extra')"
 export WEB_PORT=8099
 export WEB_SEARCH="$(bashio::config 'web_search')"
 export WEB_RESULTS="$(bashio::config 'web_results')"
+export SERVER_TOKEN="$(bashio::config 'server_token')"
+export AUTH_TOKEN="$(bashio::config 'auth_token')"
 
 if bashio::var.has_value "${SERVER_URL}"; then
   bashio::log.info "Iniciando IA Apps HAOS/HACS (delegando en servidor VM: ${SERVER_URL})..."

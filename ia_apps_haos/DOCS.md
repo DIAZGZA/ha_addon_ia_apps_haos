@@ -35,6 +35,8 @@ ollama pull qwen2.5-coder:7b
 | `system_prompt_extra` | str | *(vacío)* | Texto que se **añade** al final del prompt (sin publicarlo). Úsalo para tus instrucciones privadas (p. ej. tus pautas de generación de repos). |
 | `web_search` | bool | `false` | Activa la **búsqueda web**. Con ella puesta, al escribir `/web <pregunta>` el agente busca en internet (DuckDuckGo, sin API key), lee los primeros resultados y responde citando las fuentes. |
 | `web_results` | int | `3` | Número de resultados web a leer por búsqueda. |
+| `server_token` | str | *(vacío)* | Token que la App **envía** al servidor de la VM (si ese servidor exige token). Modo cliente. |
+| `auth_token` | str | *(vacío)* | Token que **exige** esta instancia en `/api/chat`. Úsalo solo si expones el servidor (modo VM). En la App local no hace falta: ya está detrás del acceso de Home Assistant. |
 
 ## Búsqueda web (RAG)
 

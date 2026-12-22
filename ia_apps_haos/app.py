@@ -48,6 +48,14 @@ try:
 except ValueError:
     WEB_FETCH_CHARS = 2500
 _UA = "Mozilla/5.0 (compatible; IA-Apps/1.0; +local)"
+# Token de acceso. AUTH_TOKEN: si está, ESTE servidor lo exige en /api/chat.
+# SERVER_TOKEN: si está (y hay SERVER_URL), se envía al servidor remoto.
+AUTH_TOKEN = (os.environ.get("AUTH_TOKEN") or "").strip()
+SERVER_TOKEN = (os.environ.get("SERVER_TOKEN") or "").strip()
+
+
+def _auth_headers() -> dict:
+    return {"Authorization": "Bearer " + SERVER_TOKEN} if SERVER_TOKEN else {}
 
 
 def _http_get(url, timeout=15):
@@ -153,7 +161,7 @@ def remote_chat(messages: list) -> dict:
         SERVER_URL + "/api/chat",
         data=json.dumps({"messages": messages}).encode("utf-8"),
         method="POST",
-        headers={"Content-Type": "application/json"})
+        headers={"Content-Type": "application/json", **_auth_headers()})
     try:
         with urllib.request.urlopen(req, timeout=600) as r:
             return json.loads(r.read() or b"{}")
@@ -167,7 +175,7 @@ def remote_chat(messages: list) -> dict:
 
 def ollama_models() -> dict:
     if SERVER_URL:
-        req = urllib.request.Request(SERVER_URL + "/health", method="GET")
+        req = urllib.request.Request(SERVER_URL + "/health", method="GET", headers=_auth_headers())
         try:
             with urllib.request.urlopen(req, timeout=20) as r:
                 return json.loads(r.read() or b"{}")
@@ -219,6 +227,12 @@ class Handler(BaseHTTPRequestHandler):
         if not p.endswith("/api/chat"):
             self._send(json.dumps({"error": "not found"}), status=404, ctype="application/json")
             return
+        if AUTH_TOKEN:
+            auth = self.headers.get("Authorization", "")
+            tok = auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("X-Auth-Token", "").strip()
+            if tok != AUTH_TOKEN:
+                self._send(json.dumps({"error": "no autorizado"}), status=401, ctype="application/json")
+                return
         length = int(self.headers.get("Content-Length", 0) or 0)
         try:
             body = json.loads(self.rfile.read(length) or b"{}")
@@ -255,6 +269,10 @@ def main() -> int:
     else:
         LOG.info("IA Apps HAOS/HACS — modelo '%s' vía Ollama %s", MODEL, OLLAMA_URL)
     LOG.info("Búsqueda web (/web): %s", "ACTIVADA" if WEB_SEARCH else "desactivada (WEB_SEARCH=true para activar)")
+    if AUTH_TOKEN:
+        LOG.info("Token de acceso (AUTH_TOKEN): EXIGIDO en /api/chat")
+    if SERVER_TOKEN:
+        LOG.info("Se enviará SERVER_TOKEN al servidor remoto")
     chk = ollama_models()
     if chk.get("ok"):
         if not SERVER_URL:
@@ -323,7 +341,10 @@ async function ask(){
   inp.value=''; add('user',q); history.push({role:'user',content:q});
   send.disabled=true; const th=add('bot','… pensando');
   try{
-    const r=await fetch('api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({messages:history})});
+    const h={'Content-Type':'application/json'}; const tk=localStorage.getItem('ia_token'); if(tk) h['Authorization']='Bearer '+tk;
+    let r=await fetch('api/chat',{method:'POST',headers:h,body:JSON.stringify({messages:history})});
+    if(r.status===401){ const t=prompt('Este agente pide un token de acceso:'); if(t){ localStorage.setItem('ia_token',t); h['Authorization']='Bearer '+t;
+      r=await fetch('api/chat',{method:'POST',headers:h,body:JSON.stringify({messages:history})}); } }
     const j=await r.json();
     if(j.reply){ th.innerHTML='<div class="role">IA</div>'+fmt(j.reply); history.push({role:'assistant',content:j.reply}); }
     else { th.innerHTML='<div class="role">IA</div>⚠️ '+esc(j.error||'Error'); }
