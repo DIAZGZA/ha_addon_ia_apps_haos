@@ -9,11 +9,14 @@ servidor en una VM (Docker/standalone). Configuración por variables de entorno.
 
 Solo librería estándar.
 """
+import html as _html
 import json
 import logging
 import os
+import re as _re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -34,6 +37,65 @@ try:
     NUM_CTX = int(os.environ.get("NUM_CTX", "8192") or 8192)
 except ValueError:
     NUM_CTX = 8192
+# Búsqueda web (RAG): con /web <pregunta>, busca en internet y pasa el texto al modelo.
+WEB_SEARCH = (os.environ.get("WEB_SEARCH", "") or "").lower() in ("1", "true", "yes", "on")
+try:
+    WEB_RESULTS = int(os.environ.get("WEB_RESULTS", "3") or 3)
+except ValueError:
+    WEB_RESULTS = 3
+try:
+    WEB_FETCH_CHARS = int(os.environ.get("WEB_FETCH_CHARS", "2500") or 2500)
+except ValueError:
+    WEB_FETCH_CHARS = 2500
+_UA = "Mozilla/5.0 (compatible; IA-Apps/1.0; +local)"
+
+
+def _http_get(url, timeout=15):
+    req = urllib.request.Request(url, headers={"User-Agent": _UA, "Accept-Language": "es,en;q=0.8"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        cs = r.headers.get_content_charset() or "utf-8"
+        return r.read().decode(cs, "replace")
+
+
+def web_search(query, n):
+    """Busca en DuckDuckGo (lite, sin API key) y devuelve [{title,url}]."""
+    doc = _http_get("https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote(query))
+    out = []
+    for m in _re.finditer(r'<a[^>]+class="result-link"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', doc, _re.S):
+        url = _html.unescape(m.group(1))
+        title = _html.unescape(_re.sub(r"<[^>]+>", "", m.group(2))).strip()
+        if url.startswith("http"):
+            out.append({"url": url, "title": title or url})
+        if len(out) >= n:
+            break
+    return out
+
+
+def _strip_html(doc):
+    doc = _re.sub(r"(?is)<(script|style|nav|header|footer|svg|noscript).*?</\1>", " ", doc)
+    doc = _re.sub(r"(?s)<[^>]+>", " ", doc)
+    return _re.sub(r"\s+", " ", _html.unescape(doc)).strip()
+
+
+def web_context(query):
+    """Devuelve (bloque_de_contexto, fuentes) para inyectar al modelo."""
+    try:
+        res = web_search(query, WEB_RESULTS)
+    except Exception as e:  # noqa: BLE001
+        return None, f"(la búsqueda web falló: {e})"
+    if not res:
+        return None, "(sin resultados web)"
+    blocks, cites = [], []
+    for i, r in enumerate(res, 1):
+        try:
+            txt = _strip_html(_http_get(r["url"]))[:WEB_FETCH_CHARS]
+        except Exception:  # noqa: BLE001
+            txt = "(no se pudo leer la página)"
+        blocks.append(f"[{i}] {r['title']} — {r['url']}\n{txt}")
+        cites.append(f"[{i}] {r['url']}")
+    ctx = ("Resultados de búsqueda web (hoy). Úsalos para responder con datos actuales y "
+           "cita las fuentes por su número:\n\n" + "\n\n".join(blocks))
+    return ctx, "\n".join(cites)
 
 
 def system_prompt() -> str:
@@ -166,7 +228,21 @@ class Handler(BaseHTTPRequestHandler):
         messages = body.get("messages") or []
         if not isinstance(messages, list):
             messages = []
+        sources = None
+        last = messages[-1].get("content", "") if messages else ""
+        if (not SERVER_URL and WEB_SEARCH and isinstance(last, str)
+                and last.strip().lower().startswith(("/web ", "/buscar "))):
+            query = last.split(" ", 1)[1].strip()
+            ctx, sources = web_context(query)
+            if ctx:
+                messages = messages[:-1] + [
+                    {"role": "system", "content": ctx},
+                    {"role": "user", "content": query}]
+            else:
+                messages[-1]["content"] = query
         result = remote_chat(messages) if SERVER_URL else ollama_chat(messages)
+        if sources and "reply" in result:
+            result["reply"] += "\n\nFuentes:\n" + sources
         status = 200 if "reply" in result else 502
         self._send(json.dumps(result, ensure_ascii=False), status=status, ctype="application/json")
 
@@ -178,6 +254,7 @@ def main() -> int:
         LOG.info("IA Apps HAOS/HACS — delegando en servidor VM %s (HAOS solo hace de interfaz)", SERVER_URL)
     else:
         LOG.info("IA Apps HAOS/HACS — modelo '%s' vía Ollama %s", MODEL, OLLAMA_URL)
+    LOG.info("Búsqueda web (/web): %s", "ACTIVADA" if WEB_SEARCH else "desactivada (WEB_SEARCH=true para activar)")
     chk = ollama_models()
     if chk.get("ok"):
         if not SERVER_URL:
@@ -255,7 +332,7 @@ async function ask(){
 }
 send.onclick=ask;
 inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();ask();}});
-add('bot','¡Listo! Soy tu arquitecto de Apps de HAOS y repositorios HACS. ¿En qué trabajamos hoy: una **App de HAOS**, un **repositorio HACS** o la **reparación** de uno existente?');
+add('bot','¡Listo! Soy tu arquitecto de Apps de HAOS y repositorios HACS. ¿En qué trabajamos hoy: una **App de HAOS**, un **repositorio HACS** o la **reparación** de uno existente?\n\n💡 Para buscar en internet escribe: /web tu pregunta');
 </script>
 </body></html>"""
 

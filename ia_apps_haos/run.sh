@@ -12,6 +12,8 @@ export NUM_CTX="$(bashio::config 'num_ctx')"
 export SYSTEM_PROMPT="$(bashio::config 'system_prompt')"
 export SYSTEM_PROMPT_EXTRA="$(bashio::config 'system_prompt_extra')"
 export WEB_PORT=8099
+export WEB_SEARCH="$(bashio::config 'web_search')"
+export WEB_RESULTS="$(bashio::config 'web_results')"
 
 if bashio::var.has_value "${SERVER_URL}"; then
   bashio::log.info "Iniciando IA Apps HAOS/HACS (delegando en servidor VM: ${SERVER_URL})..."

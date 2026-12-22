@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 - 2026-12-22
+
+### Añadido
+- **Búsqueda web (RAG)**: con la opción `web_search` activada, al escribir `/web <pregunta>`
+  en el chat el agente busca en internet (DuckDuckGo, sin API key), lee los primeros
+  resultados y responde **citando las fuentes**.
+- Nuevas opciones `web_search` (bool) y `web_results` (int).
+
 ## 0.1.1 - 2026-12-21
 
 ### Añadido

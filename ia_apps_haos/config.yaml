@@ -1,6 +1,6 @@
 ---
 name: IA Apps HAOS/HACS
-version: "0.1.1"
+version: "0.2.0"
 slug: ia_apps_haos
 description: >-
   Chat de IA (Ollama local) especializado en crear y mantener Apps de HAOS y
@@ -26,6 +26,8 @@ options:
   num_ctx: 8192
   system_prompt: ""
   system_prompt_extra: ""
+  web_search: false
+  web_results: 3
 schema:
   server_url: "str?"
   ollama_url: "url"
@@ -34,3 +36,5 @@ schema:
   num_ctx: "int?"
   system_prompt: "str?"
   system_prompt_extra: "str?"
+  web_search: "bool?"
+  web_results: "int?"

@@ -33,6 +33,21 @@ ollama pull qwen2.5-coder:7b
 | `num_ctx` | int | `8192` | Tamaño de la ventana de contexto. |
 | `system_prompt` | str | *(vacío)* | Si se rellena, **sustituye** al prompt integrado. |
 | `system_prompt_extra` | str | *(vacío)* | Texto que se **añade** al final del prompt (sin publicarlo). Úsalo para tus instrucciones privadas (p. ej. tus pautas de generación de repos). |
+| `web_search` | bool | `false` | Activa la **búsqueda web**. Con ella puesta, al escribir `/web <pregunta>` el agente busca en internet (DuckDuckGo, sin API key), lee los primeros resultados y responde citando las fuentes. |
+| `web_results` | int | `3` | Número de resultados web a leer por búsqueda. |
+
+## Búsqueda web (RAG)
+
+El modelo local **no navega** por sí solo. Si activas `web_search`, puedes pedirle que
+busque escribiendo en el chat:
+
+```
+/web config.yaml ingress home assistant add-on
+```
+
+El agente busca en DuckDuckGo, descarga el texto de los primeros `web_results` resultados,
+se lo pasa al modelo y responde **citando las fuentes** al final. Si delegas en una VM
+(`server_url`), la búsqueda la hace el servidor de la VM (actívala allí con `WEB_SEARCH=true`).
 
 ## Uso como servidor en una VM
 
