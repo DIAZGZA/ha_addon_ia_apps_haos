@@ -1,6 +1,6 @@
 ---
 name: IA Apps HAOS/HACS
-version: "0.4.0"
+version: "0.5.0"
 slug: ia_apps_haos
 description: >-
   Chat de IA (Ollama local) especializado en crear y mantener Apps de HAOS y
@@ -17,6 +17,10 @@ boot: auto
 # Fase 3: acceso al Supervisor para ver/diagnosticar/reparar los add-ons instalados.
 hassio_api: true
 hassio_role: manager
+# Acceso de solo lectura para leer archivos de prompt desde /config o /share.
+map:
+  - config:ro
+  - share:ro
 ingress: true
 ingress_port: 8099
 panel_icon: mdi:robot-happy
@@ -29,10 +33,14 @@ options:
   num_ctx: 8192
   system_prompt: ""
   system_prompt_extra: ""
+  system_prompt_file: ""
+  system_prompt_extra_file: ""
   web_search: false
   web_results: 3
   server_token: ""
   auth_token: ""
+  github_token: ""
+  anthropic_api_key: ""
 schema:
   server_url: "str?"
   ollama_url: "url"
@@ -41,7 +49,11 @@ schema:
   num_ctx: "int?"
   system_prompt: "str?"
   system_prompt_extra: "str?"
+  system_prompt_file: "str?"
+  system_prompt_extra_file: "str?"
   web_search: "bool?"
   web_results: "int?"
   server_token: "str?"
   auth_token: "str?"
+  github_token: "password?"
+  anthropic_api_key: "password?"

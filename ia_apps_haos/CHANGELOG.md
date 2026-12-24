@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0 - 2026-12-24
+
+### Añadido
+- **Configuración**: `github_token` y `anthropic_api_key` (campos **ocultos** tipo contraseña).
+  El add-on los **reenvía a la VM** para que el agente cree repos/add-ons o escale a Claude;
+  nunca se publican ni se registran.
+- **Configuración**: `system_prompt_file` y `system_prompt_extra_file` — ruta a un **archivo**
+  (en `/config` o `/share`) con el prompt base y el prompt extra/modificado. Tienen prioridad
+  sobre el texto. El add-on lee el archivo y envía el prompt a la VM.
+- Acceso de **solo lectura** a `/config` y `/share` (`map`) para poder leer esos archivos.
+- La **versión del add-on** se muestra ahora en la cabecera y el pie del panel.
+
 ## 0.4.0 - 2026-12-24
 
 ### Añadido — Fase 3: ver, diagnosticar y reparar add-ons instalados

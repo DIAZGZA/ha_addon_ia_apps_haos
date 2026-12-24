@@ -52,6 +52,15 @@ _UA = "Mozilla/5.0 (compatible; IA-Apps/1.0; +local)"
 # SERVER_TOKEN: si está (y hay SERVER_URL), se envía al servidor remoto.
 AUTH_TOKEN = (os.environ.get("AUTH_TOKEN") or "").strip()
 SERVER_TOKEN = (os.environ.get("SERVER_TOKEN") or "").strip()
+# Versión del add-on (la pone run.sh con bashio::addon.version); se muestra en el panel.
+VERSION = (os.environ.get("ADDON_VERSION") or "").strip()
+# Credenciales que el usuario pone EN LA CONFIGURACIÓN del add-on (campos ocultos). Se
+# reenvían a la VM para que el agente cree repos (GitHub) o escale a Claude. Nunca se publican.
+GITHUB_TOKEN_RW = (os.environ.get("GITHUB_TOKEN_RW") or "").strip()
+ANTHROPIC_API_KEY = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+# Rutas a archivos (en /config o /share) con el prompt base y el prompt extra/modificado.
+SYSTEM_PROMPT_FILE = (os.environ.get("SYSTEM_PROMPT_FILE") or "").strip()
+SYSTEM_PROMPT_EXTRA_FILE = (os.environ.get("SYSTEM_PROMPT_EXTRA_FILE") or "").strip()
 
 
 def _auth_headers() -> dict:
@@ -106,8 +115,30 @@ def web_context(query):
     return ctx, "\n".join(cites)
 
 
+def _read_prompt_file(path: str) -> str:
+    """Lee un archivo de prompt (p. ej. en /config o /share). Vacío si no se puede."""
+    if not path:
+        return ""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("No se pudo leer el archivo de prompt '%s': %s", path, e)
+        return ""
+
+
+def _resolved_prompt() -> str:
+    """Prompt base: tiene prioridad el archivo (system_prompt_file); si no, el texto."""
+    return _read_prompt_file(SYSTEM_PROMPT_FILE) or (os.environ.get("SYSTEM_PROMPT") or "").strip()
+
+
+def _resolved_prompt_extra() -> str:
+    """Prompt extra/modificado: prioridad el archivo; si no, el texto."""
+    return _read_prompt_file(SYSTEM_PROMPT_EXTRA_FILE) or (os.environ.get("SYSTEM_PROMPT_EXTRA") or "").strip()
+
+
 def system_prompt() -> str:
-    override = (os.environ.get("SYSTEM_PROMPT") or "").strip()
+    override = _resolved_prompt()
     if override:
         base = override
     else:
@@ -117,7 +148,7 @@ def system_prompt() -> str:
         except Exception:  # noqa: BLE001
             base = "Eres un asistente experto en Home Assistant OS (Apps) y HACS. Responde en español."
     # Instrucciones privadas añadidas por el usuario en SU instancia (no van en el repo).
-    extra = (os.environ.get("SYSTEM_PROMPT_EXTRA") or "").strip()
+    extra = _resolved_prompt_extra()
     if extra:
         base = base + "\n\n" + extra
     return base
@@ -155,11 +186,24 @@ def ollama_chat(messages: list) -> dict:
 
 
 def remote_chat(messages: list) -> dict:
-    """Delega el chat en otro servidor IA Apps (SERVER_URL). No añade system prompt:
-    lo hace el servidor remoto (es el mismo backend)."""
+    """Delega el chat en otro servidor IA Apps (SERVER_URL). El prompt lo aplica el
+    servidor remoto; aquí le reenviamos, si el usuario los configuró, el prompt (de
+    archivo u opción), el prompt extra y las credenciales (GitHub / Anthropic) para que
+    la VM pueda crear repos o escalar a Claude. Nada de esto se publica ni se registra."""
+    payload = {"messages": messages}
+    sp = _resolved_prompt()
+    spx = _resolved_prompt_extra()
+    if sp:
+        payload["system_prompt"] = sp
+    if spx:
+        payload["system_prompt_extra"] = spx
+    if GITHUB_TOKEN_RW:
+        payload["github_token_rw"] = GITHUB_TOKEN_RW
+    if ANTHROPIC_API_KEY:
+        payload["anthropic_key"] = ANTHROPIC_API_KEY
     req = urllib.request.Request(
         SERVER_URL + "/api/chat",
-        data=json.dumps({"messages": messages}).encode("utf-8"),
+        data=json.dumps(payload).encode("utf-8"),
         method="POST",
         headers={"Content-Type": "application/json", **_auth_headers()})
     try:
@@ -191,7 +235,8 @@ def ollama_models() -> dict:
 
 
 def _index_html() -> str:
-    return INDEX_HTML.replace("__MODEL__", MODEL).replace("__OLLAMA__", OLLAMA_URL)
+    return (INDEX_HTML.replace("__MODEL__", MODEL).replace("__OLLAMA__", OLLAMA_URL)
+            .replace("__VERSION__", VERSION or "—"))
 
 
 # ---------------------------------------------------------------------------
@@ -480,13 +525,13 @@ button:disabled{opacity:.5;cursor:default;}
 .foot{color:var(--mut);font-size:11px;text-align:center;padding:4px;}
 </style></head>
 <body>
-<header><b>🤖 IA Apps HAOS/HACS</b><small>Ollama · __MODEL__</small></header>
+<header><b>🤖 IA Apps HAOS/HACS</b><small>v__VERSION__ · Ollama · __MODEL__</small></header>
 <div id="chat"></div>
 <footer>
   <textarea id="inp" placeholder="Escribe tu pregunta… (Enter envía, Shift+Enter salto de línea)"></textarea>
   <button id="send">Enviar</button>
 </footer>
-<div class="foot">DIAZGZA · for Home Assistant</div>
+<div class="foot">IA Apps HAOS/HACS v__VERSION__ · DIAZGZA · for Home Assistant</div>
 <script>
 const chat=document.getElementById('chat'), inp=document.getElementById('inp'), send=document.getElementById('send');
 const history=[];
