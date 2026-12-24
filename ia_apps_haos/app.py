@@ -194,6 +194,145 @@ def _index_html() -> str:
     return INDEX_HTML.replace("__MODEL__", MODEL).replace("__OLLAMA__", OLLAMA_URL)
 
 
+# ---------------------------------------------------------------------------
+# FASE 3 — acceso al Supervisor de Home Assistant (solo dentro del add-on, que
+# tiene SUPERVISOR_TOKEN con hassio_api:true + hassio_role:manager). Permite VER
+# las apps instaladas, su estado y sus logs, y DIAGNOSTICAR/REPARAR sus problemas.
+# Estos comandos se ejecutan AQUÍ (no se delegan a la VM).
+# ---------------------------------------------------------------------------
+SUPERVISOR_TOKEN = (os.environ.get("SUPERVISOR_TOKEN") or "").strip()
+SUPERVISOR_API = "http://supervisor"
+_SV_ONLY = ("Este comando solo funciona desde el add-on de Home Assistant "
+            "(necesita acceso al Supervisor). Dale al add-on `hassio_api: true` + "
+            "`hassio_role: manager` y reinstálalo.")
+HAOS_REF_SHORT = (
+    "Recordatorio HAOS: un add-on se define en config.yaml (slug, version, arch, ports, ingress, "
+    "options/schema, hassio_api, privilegios mínimos); Dockerfile parte de ghcr.io/hassio-addons/base; "
+    "run.sh usa s6-overlay y bashio. Fallos típicos: version no incrementada, options/schema que no cuadran, "
+    "puerto de ingress != puerto real, falta hassio_api, permisos en /data, CRLF en run.sh, dependencia/imagen "
+    "base inexistente.")
+
+
+def _sv_req(method, path, body=None):
+    if not SUPERVISOR_TOKEN:
+        return None, _SV_ONLY
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(
+        SUPERVISOR_API + path, data=data, method=method,
+        headers={"Authorization": "Bearer " + SUPERVISOR_TOKEN, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as e:
+        return None, "Supervisor HTTP %s: %s" % (e.code, e.read().decode("utf-8", "replace")[:200])
+    except Exception as e:  # noqa: BLE001
+        return None, "No se pudo contactar con el Supervisor: %s" % e
+    try:
+        return json.loads(raw or b"{}"), None
+    except Exception:  # noqa: BLE001
+        return {"_raw": raw.decode("utf-8", "replace")}, None
+
+
+def _sv_addons():
+    d, err = _sv_req("GET", "/addons")
+    if err:
+        return None, err
+    return (((d or {}).get("data") or {}).get("addons") or []), None
+
+
+def _valid_slug(s):
+    s = (s or "").strip()
+    return s and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in s)
+
+
+def sv_list():
+    addons, err = _sv_addons()
+    if err:
+        return err
+    if not addons:
+        return "No hay add-ons instalados (o sin acceso)."
+    ico = {"started": "🟢", "stopped": "⚪", "error": "🔴", "unknown": "❔"}
+    rows = sorted(addons, key=lambda a: (a.get("name") or "").lower())
+    lines = ["**Add-ons instalados (%d):**" % len(rows)]
+    for a in rows:
+        st = a.get("state", "unknown")
+        upd = " ⬆️" if a.get("update_available") else ""
+        lines.append("- %s **%s** `%s` v%s%s"
+                     % (ico.get(st, "•"), a.get("name", "?"), a.get("slug", "?"), a.get("version", "?"), upd))
+    lines.append("\n`/logs <slug>` · `/errores` · `/repara <slug>` (diagnostica con sus logs).")
+    return "\n".join(lines)
+
+
+def sv_errores():
+    addons, err = _sv_addons()
+    if err:
+        return err
+    err_a = [a for a in addons if a.get("state") == "error"]
+    stop_a = [a for a in addons if a.get("state") == "stopped"]
+    if not err_a and not stop_a:
+        return "✅ Ningún add-on en error; todos los instalados están en marcha."
+    out = []
+    if err_a:
+        out.append("🔴 **En error:** " + ", ".join("`%s`" % a.get("slug") for a in err_a))
+    if stop_a:
+        out.append("⚪ **Parados:** " + ", ".join("`%s`" % a.get("slug") for a in stop_a)
+                   + " (puede ser normal si son bajo demanda)")
+    out.append("\nDiagnostica uno con `/repara <slug>` o mira `/logs <slug>`.")
+    return "\n".join(out)
+
+
+def sv_estado():
+    sup, _e1 = _sv_req("GET", "/supervisor/info")
+    if sup is None:
+        return _e1 or _SV_ONLY
+    core, _e2 = _sv_req("GET", "/core/info")
+    addons, _e3 = _sv_addons()
+    sd = (sup or {}).get("data") or {}
+    cd = (core or {}).get("data") or {}
+    n = len(addons or [])
+    run = len([a for a in (addons or []) if a.get("state") == "started"])
+    healthy = cd.get("healthy", True)
+    return ("**Estado de Home Assistant**\n"
+            "- Core: %s %s\n- Supervisor: %s\n- Add-ons: %d instalados, %d en marcha\n\n"
+            "`/apps` lista todos · `/errores` los que fallan."
+            % (cd.get("version", "?"), "✅" if healthy else "⚠️ no healthy",
+               sd.get("version", "?"), n, run))
+
+
+def sv_logs(slug):
+    if not _valid_slug(slug):
+        return "Uso: `/logs <slug>` (mira `/apps` para el slug exacto)."
+    d, err = _sv_req("GET", "/addons/%s/logs" % slug)
+    if err:
+        return "No pude leer el log de `%s`: %s" % (slug, err)
+    txt = (d or {}).get("_raw", "") if isinstance(d, dict) else ""
+    txt = (txt or "").strip() or "(log vacío)"
+    lines = txt.splitlines()[-40:]
+    return "**Log de `%s`** (últimas %d líneas):\n```\n%s\n```" % (slug, len(lines), "\n".join(lines))
+
+
+def sv_repara_context(slug):
+    if not _valid_slug(slug):
+        return None, "Uso: `/repara <slug>` (mira `/apps`). Diagnostico el add-on con sus logs."
+    info, err = _sv_req("GET", "/addons/%s/info" % slug)
+    if err:
+        return None, "No pude leer el add-on `%s`: %s" % (slug, err)
+    logs, _e = _sv_req("GET", "/addons/%s/logs" % slug)
+    log_txt = (logs or {}).get("_raw", "") if isinstance(logs, dict) else ""
+    d = (info or {}).get("data") or {}
+    meta = "%s v%s · estado %s · repo %s" % (
+        d.get("name", slug), d.get("version", "?"), d.get("state", "?"), d.get("url", "?"))
+    inject = [
+        {"role": "system", "content": HAOS_REF_SHORT},
+        {"role": "system", "content": "ADD-ON INSTALADO: %s\n\nÚLTIMO LOG:\n%s"
+                                       % (meta, (log_txt[-3500:] or "(sin log)"))},
+        {"role": "user", "content": ("Diagnostica por qué falla este add-on instalado: di la causa raíz en "
+                                     "una frase y el arreglo concreto, archivo por archivo, listo para pegar. "
+                                     "Si necesitas datos recientes de una librería o de Home Assistant, dímelo "
+                                     "para buscarlo en internet (/web).")}]
+    return inject, None
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "IAApps/0.1"
     protocol_version = "HTTP/1.1"
@@ -244,6 +383,30 @@ class Handler(BaseHTTPRequestHandler):
             messages = []
         sources = None
         last = messages[-1].get("content", "") if messages else ""
+        # --- FASE 3: comandos de Supervisor (se ejecutan AQUÍ, con SUPERVISOR_TOKEN) ---
+        if isinstance(last, str) and last.strip().lower().startswith(
+                ("/apps", "/addons", "/estado", "/logs", "/errores", "/repara")):
+            cmd = last.strip()
+            low = cmd.lower()
+            arg = cmd.split(None, 1)[1].strip() if len(cmd.split(None, 1)) > 1 else ""
+
+            def _reply_sv(txt):
+                self._send(json.dumps({"reply": txt}, ensure_ascii=False),
+                           status=200, ctype="application/json")
+
+            if low.startswith(("/apps", "/addons")):
+                _reply_sv(sv_list()); return
+            if low.startswith("/estado"):
+                _reply_sv(sv_estado()); return
+            if low.startswith("/errores"):
+                _reply_sv(sv_errores()); return
+            if low.startswith("/logs"):
+                _reply_sv(sv_logs(arg)); return
+            if low.startswith("/repara"):
+                aug, rerr = sv_repara_context(arg)
+                if rerr:
+                    _reply_sv(rerr); return
+                messages = messages[:-1] + aug  # añade logs y cae al modelo (delegado o local)
         if (not SERVER_URL and WEB_SEARCH and isinstance(last, str)
                 and last.strip().lower().startswith(("/web ", "/buscar "))):
             query = last.split(" ", 1)[1].strip()

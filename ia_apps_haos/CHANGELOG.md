@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0 - 2026-12-24
+
+### Añadido — Fase 3: ver, diagnosticar y reparar add-ons instalados
+- Acceso al **Supervisor** (`hassio_api: true` + `hassio_role: manager`), solo desde el add-on.
+- **`/apps`** (`/addons`): lista los add-ons instalados con su estado y versión.
+- **`/estado`**: salud de Home Assistant (Core, Supervisor, nº de add-ons en marcha).
+- **`/logs <slug>`**: últimas líneas del log de un add-on.
+- **`/errores`**: add-ons en error o parados.
+- **`/repara <slug>`**: recoge la info y el **log** del add-on y los pasa al modelo para que
+  diagnostique la causa raíz y proponga el arreglo (puede sugerir `/web` para buscar la solución).
+- Estos comandos se ejecutan en el add-on (tiene el `SUPERVISOR_TOKEN`), no se delegan a la VM.
+
 ## 0.3.0 - 2026-12-22
 
 ### Añadido
