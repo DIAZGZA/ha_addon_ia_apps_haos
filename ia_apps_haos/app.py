@@ -9,18 +9,37 @@ servidor en una VM (Docker/standalone). Configuración por variables de entorno.
 
 Solo librería estándar.
 """
+import collections
 import html as _html
 import json
 import logging
 import os
 import re as _re
 import sys
+import time as _time
+import traceback as _tb
 import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG = logging.getLogger("ia_apps")
+
+# --- Registro avanzado en memoria para depurar desde la propia app (panel 🐞) ---
+RINGLOG = collections.deque(maxlen=400)
+
+
+def dbg(level, msg, **extra):
+    """Apunta un evento del backend (y al log del add-on). level: info|warn|error."""
+    entry = {"t": _time.strftime("%H:%M:%S"), "lvl": level, "msg": str(msg)}
+    if extra:
+        try:
+            entry["x"] = {k: (str(v)[:400]) for k, v in extra.items()}
+        except Exception:  # noqa: BLE001
+            pass
+    RINGLOG.append(entry)
+    (LOG.error if level == "error" else LOG.warning if level == "warn" else LOG.info)(
+        "%s %s", msg, entry.get("x", ""))
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_PORT = int(os.environ.get("WEB_PORT", "8099"))
@@ -167,10 +186,14 @@ def ollama_chat(messages: list) -> dict:
         data=json.dumps(payload).encode("utf-8"),
         method="POST",
         headers={"Content-Type": "application/json"})
+    t0 = _time.time()
+    dbg("info", "Ollama → /api/chat", url=OLLAMA_URL, model=MODEL, msgs=len(payload["messages"]))
     try:
         with urllib.request.urlopen(req, timeout=600) as r:
             data = json.loads(r.read() or b"{}")
-        return {"reply": (data.get("message") or {}).get("content", "")}
+        reply = (data.get("message") or {}).get("content", "")
+        dbg("info", "Ollama OK", ms=int((_time.time() - t0) * 1000), chars=len(reply))
+        return {"reply": reply}
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", "replace")
         msg = body
@@ -178,10 +201,13 @@ def ollama_chat(messages: list) -> dict:
             msg = json.loads(body).get("error", body)
         except Exception:  # noqa: BLE001
             pass
+        dbg("error", f"Ollama HTTP {e.code}", detalle=msg, ms=int((_time.time() - t0) * 1000))
         return {"error": f"Ollama HTTP {e.code}: {msg}"}
     except urllib.error.URLError as e:
+        dbg("error", "Ollama inaccesible", url=OLLAMA_URL, reason=str(e.reason))
         return {"error": f"No se puede contactar con Ollama en {OLLAMA_URL}: {e.reason}"}
     except Exception as e:  # noqa: BLE001
+        dbg("error", "Ollama error inesperado", detalle=repr(e), tb=_tb.format_exc()[-400:])
         return {"error": f"Error inesperado: {e}"}
 
 
@@ -206,14 +232,27 @@ def remote_chat(messages: list) -> dict:
         data=json.dumps(payload).encode("utf-8"),
         method="POST",
         headers={"Content-Type": "application/json", **_auth_headers()})
+    t0 = _time.time()
+    dbg("info", "VM → /api/chat", url=SERVER_URL, msgs=len(messages),
+        prompt_reenviado=bool(sp), extra_reenviado=bool(spx))
     try:
         with urllib.request.urlopen(req, timeout=600) as r:
-            return json.loads(r.read() or b"{}")
+            out = json.loads(r.read() or b"{}")
+        if "error" in out:
+            dbg("error", "VM devolvió error", detalle=out.get("error"), ms=int((_time.time() - t0) * 1000))
+        else:
+            dbg("info", "VM OK", ms=int((_time.time() - t0) * 1000),
+                chars=len((out.get("reply") or "")))
+        return out
     except urllib.error.HTTPError as e:
-        return {"error": f"Servidor VM HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:300]}"}
+        body = e.read().decode("utf-8", "replace")[:300]
+        dbg("error", f"VM HTTP {e.code}", detalle=body, ms=int((_time.time() - t0) * 1000))
+        return {"error": f"Servidor VM HTTP {e.code}: {body}"}
     except urllib.error.URLError as e:
+        dbg("error", "VM inaccesible", url=SERVER_URL, reason=str(e.reason))
         return {"error": f"No se puede contactar con el servidor VM en {SERVER_URL}: {e.reason}"}
     except Exception as e:  # noqa: BLE001
+        dbg("error", "VM error inesperado", detalle=repr(e), tb=_tb.format_exc()[-400:])
         return {"error": f"Error inesperado: {e}"}
 
 
@@ -421,6 +460,17 @@ class Handler(BaseHTTPRequestHandler):
             self._send(_index_html())
         elif p.endswith("/health"):
             self._send(json.dumps(ollama_models()), ctype="application/json")
+        elif p.endswith("/debug"):
+            info = {
+                "modo": ("VM" if SERVER_URL else "local (Ollama)"),
+                "server_url": SERVER_URL or None,
+                "ollama_url": OLLAMA_URL,
+                "model": MODEL,
+                "supervisor": bool(SUPERVISOR_TOKEN),
+                "web_search": bool(WEB_SEARCH),
+                "eventos": list(RINGLOG)[-250:],
+            }
+            self._send(json.dumps(info, ensure_ascii=False), ctype="application/json")
         else:
             self._send(json.dumps({"error": "not found"}), status=404, ctype="application/json")
 
@@ -446,6 +496,8 @@ class Handler(BaseHTTPRequestHandler):
             messages = []
         sources = None
         last = messages[-1].get("content", "") if messages else ""
+        dbg("info", "Chat recibido", modo=("VM" if SERVER_URL else "local"),
+            mensajes=len(messages), ultimo=(last[:80] if isinstance(last, str) else ""))
         # --- FASE 3: comandos de Supervisor (se ejecutan AQUÍ, con SUPERVISOR_TOKEN) ---
         if isinstance(last, str) and last.strip().lower().startswith(
                 ("/apps", "/addons", "/estado", "/logs", "/errores", "/repara")):
@@ -546,15 +598,33 @@ textarea{flex:1;resize:none;height:52px;background:var(--bg2);color:var(--txt);b
 button{background:var(--acc);color:#04121a;border:0;border-radius:10px;padding:0 18px;font-weight:700;cursor:pointer;}
 button:disabled{opacity:.5;cursor:default;}
 .foot{color:var(--mut);font-size:11px;text-align:center;padding:4px;}
+.ghost{background:transparent;border:1px solid var(--line);color:var(--txt);padding:4px 10px;font-size:12px;font-weight:600;border-radius:8px;cursor:pointer;}
+#dbg{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;z-index:9;}
+#dbg.open{display:flex;}
+#dbgbox{margin:auto;background:var(--bg2);border:1px solid var(--line);border-radius:12px;width:min(840px,94vw);max-height:85vh;display:flex;flex-direction:column;}
+#dbghd{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line);}
+#dbghd b{font-size:14px;} #dbghd .sp{flex:1;}
+#dbgmeta{padding:8px 12px;color:var(--mut);font-size:12px;border-bottom:1px solid var(--line);}
+#dbglog{overflow:auto;padding:8px 12px;font-family:ui-monospace,Consolas,monospace;font-size:12px;line-height:1.5;}
+.ev{white-space:pre-wrap;border-bottom:1px solid #1b2230;padding:3px 0;}
+.ev .tt{color:var(--mut);} .ev.error{color:#ff7b72;} .ev.warn{color:#e3b341;} .ev .xx{color:var(--mut);}
 </style></head>
 <body>
-<header><b>🤖 IA Apps HAOS/HACS</b><small>v__VERSION__ · Ollama · __MODEL__</small></header>
+<header><b>🤖 IA Apps HAOS/HACS</b><small>v__VERSION__ · Ollama · __MODEL__</small><span style="flex:1"></span><button id="dbgbtn" class="ghost">🐞 Registro</button></header>
 <div id="chat"></div>
 <footer>
   <textarea id="inp" placeholder="Escribe tu pregunta… (Enter envía, Shift+Enter salto de línea)"></textarea>
   <button id="send">Enviar</button>
 </footer>
 <div class="foot">IA Apps HAOS/HACS v__VERSION__ · DIAZGZA · for Home Assistant</div>
+<div id="dbg"><div id="dbgbox">
+  <div id="dbghd"><b>🐞 Registro de depuración</b><span class="sp"></span>
+    <button id="dbgref" class="ghost">↻ Refrescar</button>
+    <label class="ghost" style="display:flex;gap:4px;align-items:center;"><input type="checkbox" id="dbgauto"> auto</label>
+    <button id="dbgx" class="ghost">✕</button></div>
+  <div id="dbgmeta"></div>
+  <div id="dbglog"></div>
+</div></div>
 <script>
 const chat=document.getElementById('chat'), inp=document.getElementById('inp'), send=document.getElementById('send');
 const history=[];
@@ -585,6 +655,24 @@ async function ask(){
 send.onclick=ask;
 inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();ask();}});
 add('bot','¡Listo! Soy tu arquitecto de Apps de HAOS y repositorios HACS. ¿En qué trabajamos hoy: una **App de HAOS**, un **repositorio HACS** o la **reparación** de uno existente?\n\n💡 Para buscar en internet escribe: /web tu pregunta');
+// --- panel de registro de depuración ---
+const dbg=document.getElementById('dbg'),dbgbtn=document.getElementById('dbgbtn'),dbglog=document.getElementById('dbglog'),dbgmeta=document.getElementById('dbgmeta'),dbgauto=document.getElementById('dbgauto');
+let dbgTimer=null;
+async function loadDbg(){
+  try{
+    const r=await fetch('debug'); const j=await r.json();
+    dbgmeta.textContent='modo: '+j.modo+'  ·  model: '+j.model+'  ·  supervisor: '+(j.supervisor?'sí':'no')+'  ·  web: '+(j.web_search?'sí':'no')+(j.server_url?('  ·  VM: '+j.server_url):('  ·  ollama: '+j.ollama_url));
+    dbglog.innerHTML=(j.eventos||[]).map(function(e){
+      const x=e.x?('  '+Object.keys(e.x).map(k=>k+'='+e.x[k]).join('  ')):'';
+      return '<div class="ev '+esc(e.lvl||'')+'"><span class="tt">'+esc(e.t||'')+'</span> '+esc(e.msg||'')+'<span class="xx">'+esc(x)+'</span></div>';
+    }).join('')||'<div class="ev">sin eventos todavía</div>';
+    dbglog.scrollTop=dbglog.scrollHeight;
+  }catch(e){ dbglog.textContent='Error cargando /debug: '+e; }
+}
+dbgbtn.onclick=function(){dbg.classList.add('open');loadDbg();};
+document.getElementById('dbgx').onclick=function(){dbg.classList.remove('open');if(dbgTimer){clearInterval(dbgTimer);dbgTimer=null;}dbgauto.checked=false;};
+document.getElementById('dbgref').onclick=loadDbg;
+dbgauto.onchange=function(){ if(dbgauto.checked){dbgTimer=setInterval(loadDbg,2000);} else if(dbgTimer){clearInterval(dbgTimer);dbgTimer=null;} };
 </script>
 </body></html>"""
 

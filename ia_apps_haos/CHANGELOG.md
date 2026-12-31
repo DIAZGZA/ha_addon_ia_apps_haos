@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0 - 2026-12-31
+
+### Añadido
+- **Registro de depuración en la propia app** (botón «🐞 Registro»): panel que muestra
+  los eventos del backend para depurar errores — cada petición de chat, la ruta elegida
+  (local Ollama o VM, inyección de estado en vivo), la llamada a Ollama/VM con su estado
+  y tiempo, y los **errores con detalle** (código HTTP, motivo, traza). Botón ↻ Refrescar
+  y casilla «auto» (refresco cada 2 s).
+- Endpoint `GET …/debug` con el modo activo (local/VM), `server_url`/`ollama_url`,
+  modelo, si hay Supervisor y búsqueda web, y los últimos 250 eventos.
+
 ## 0.6.0 - 2026-12-31
 
 ### Añadido

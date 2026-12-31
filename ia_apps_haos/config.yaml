@@ -1,6 +1,6 @@
 ---
 name: IA Apps HAOS/HACS
-version: "0.6.0"
+version: "0.7.0"
 slug: ia_apps_haos
 description: >-
   Chat de IA (Ollama local) especializado en crear y mantener Apps de HAOS y
