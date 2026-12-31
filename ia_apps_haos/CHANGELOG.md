@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0 - 2026-12-31
+
+### Añadido
+- **Acceso en vivo al Supervisor en lenguaje natural**: al preguntar en el chat (sin
+  escribir un comando) por revisar el sistema / qué add-ons hay / su estado / errores /
+  logs, el add-on inyecta automáticamente el estado real (estado + apps + errores) para
+  que el modelo responda con datos de verdad en vez de decir que no tiene acceso.
+
+### Cambiado
+- El prompt deja claro que el asistente **sí tiene acceso** a este Home Assistant
+  (`hassio_api` + `hassio_role: manager`) y no debe negarlo ni remitir a la web/SSH.
+
 ## 0.5.0 - 2026-12-24
 
 ### Añadido

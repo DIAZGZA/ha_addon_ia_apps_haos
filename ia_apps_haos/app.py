@@ -356,6 +356,24 @@ def sv_logs(slug):
     return "**Log de `%s`** (últimas %d líneas):\n```\n%s\n```" % (slug, len(lines), "\n".join(lines))
 
 
+# ¿la pregunta en lenguaje natural pide inspeccionar/diagnosticar ESTE Home Assistant?
+_SV_VERBO = _re.compile(r"(?i)\b(revisa|revisar|rev[ií]sa|comprueba|chequea|mira|muestra|mu[eé]strame|lista|dame|ver|diagnostica|diagn[oó]stic\w*|estado|status|salud|health|errores?|fallos?|logs?|registros?)\b")
+_SV_NOMBRE = _re.compile(r"(?i)\b(haos|supervisor|home\s*assistant|\bhass?io\b|add-?ons?|\bapps?\b|aplicaciones|sistema|instalad\w*)\b")
+
+
+def _wants_overview(t):
+    return bool(SUPERVISOR_TOKEN) and bool(_SV_VERBO.search(t)) and bool(_SV_NOMBRE.search(t))
+
+
+def sv_overview():
+    """Resumen en vivo (estado + apps + errores) para inyectar al modelo cuando el
+    usuario pide revisar el sistema en lenguaje natural (sin escribir un comando)."""
+    parts = [sv_estado(), sv_list(), sv_errores()]
+    return ("DATOS EN VIVO DE ESTE HOME ASSISTANT (obtenidos ahora del Supervisor). "
+            "Úsalos como verdad para responder; NO digas que no tienes acceso ni remitas "
+            "al usuario a la interfaz web o SSH:\n\n" + "\n\n".join(p for p in parts if p))
+
+
 def sv_repara_context(slug):
     if not _valid_slug(slug):
         return None, "Uso: `/repara <slug>` (mira `/apps`). Diagnostico el add-on con sus logs."
@@ -452,6 +470,11 @@ class Handler(BaseHTTPRequestHandler):
                 if rerr:
                     _reply_sv(rerr); return
                 messages = messages[:-1] + aug  # añade logs y cae al modelo (delegado o local)
+        # --- acceso en vivo: si la pregunta (texto libre) pide revisar el sistema, inyecta el estado real ---
+        elif isinstance(last, str) and not last.lstrip().startswith("/") and _wants_overview(last):
+            messages = messages[:-1] + [
+                {"role": "system", "content": sv_overview()},
+                {"role": "user", "content": last}]
         if (not SERVER_URL and WEB_SEARCH and isinstance(last, str)
                 and last.strip().lower().startswith(("/web ", "/buscar "))):
             query = last.split(" ", 1)[1].strip()
